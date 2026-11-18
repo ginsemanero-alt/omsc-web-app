@@ -12,7 +12,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { drawNoMatchBanner, drawWrappedCaption, drawEmptyLine } from './analyticsPdf';
-import { withSmallGroupNote } from './analyticsFilters';
+import { TOO_FEW_TEXT, isTooFew } from './analyticsFilters';
 
 export type Cell = string | number;
 export type Rgb = [number, number, number];
@@ -56,6 +56,8 @@ const HEADING_HEIGHT = 6;
 const NO_RECORDS_NOTE = 'No records found for the selected period.';
 
 const pctPdf = (pct: number | null) => (pct === null ? '—' : `${pct}%`);
+// A reach percentage, or "Too few to report" when the course / year level has fewer than 5 students.
+const reachPct = (row: ReachRowPdf) => (isTooFew(row.students) ? TOO_FEW_TEXT : pctPdf(row.pct));
 
 export function buildAnalyticsPdf(input: ReportPdfInput): jsPDF {
   const doc = new jsPDF() as any;
@@ -232,17 +234,23 @@ export function buildAnalyticsPdf(input: ReportPdfInput): jsPDF {
     placeTable({
       title: 'Learning gain (pre-test vs post-test)',
       head: input.learning.head,
-      body: input.learning.rows,
+      // A row with fewer than 5 students: the five score cells become one "Too few to report" cell.
+      body: input.learning.rows.map((row) =>
+        row[3] === TOO_FEW_TEXT
+          ? ([row[0], row[1], row[2], { content: TOO_FEW_TEXT, colSpan: 5, styles: { halign: 'center' } }] as unknown as Cell[])
+          : row
+      ),
       fill: [79, 70, 229],
       fontSize: 9,
       columnStyles: {
         0: { cellWidth: 'auto' },
-        1: { cellWidth: 18 },
-        2: { cellWidth: 19 },
-        3: { cellWidth: 19 },
-        4: { cellWidth: 22, halign: 'right', fontStyle: 'bold' },
-        5: { cellWidth: 25 },
-        6: { cellWidth: 22 },
+        1: { cellWidth: 19 },
+        2: { cellWidth: 18 },
+        3: { cellWidth: 17 },
+        4: { cellWidth: 17 },
+        5: { cellWidth: 21, halign: 'right', fontStyle: 'bold' },
+        6: { cellWidth: 23 },
+        7: { cellWidth: 20 },
       },
       note: input.learning.note,
     });
@@ -289,9 +297,11 @@ export function buildAnalyticsPdf(input: ReportPdfInput): jsPDF {
       doc.setFillColor(238, 240, 250);
       doc.rect(LEFT + labelWidth, barY, barMaxWidth, barHeight, 'F');
       doc.setFillColor(79, 70, 229);
-      const barWidth = (barMaxWidth * (row.pct ?? 0)) / 100;
+      // under 5 students: no bar and no percentage
+      const tooFew = isTooFew(row.students);
+      const barWidth = tooFew ? 0 : (barMaxWidth * (row.pct ?? 0)) / 100;
       if (barWidth > 0) doc.rect(LEFT + labelWidth, barY, barWidth, barHeight, 'F');
-      doc.text(pctPdf(row.pct), LEFT + labelWidth + barMaxWidth + 2, barY + 4.2);
+      doc.text(tooFew ? `${TOO_FEW_TEXT} (${row.students})` : pctPdf(row.pct), LEFT + labelWidth + (tooFew ? 2 : barMaxWidth + 2), barY + 4.2);
       nextY += rowHeight + barGap;
     }
     nextY += 4;
@@ -299,14 +309,14 @@ export function buildAnalyticsPdf(input: ReportPdfInput): jsPDF {
     placeTable({
       title: 'Material reach by course (table)',
       head: ['Course', 'Students', 'Opened at least one', 'Reached'],
-      body: reach.byCourse.map((row) => [withSmallGroupNote(row.key, row.students), row.students, row.reached, pctPdf(row.pct)]),
+      body: reach.byCourse.map((row) => [row.key, row.students, isTooFew(row.students) ? TOO_FEW_TEXT : row.reached, reachPct(row)]),
       fill: [79, 70, 229],
       fontSize: 10,
     });
     placeTable({
       title: 'Material reach by year level',
       head: ['Year level', 'Students', 'Opened at least one', 'Reached'],
-      body: reach.byYearLevel.map((row) => [withSmallGroupNote(row.key, row.students), row.students, row.reached, pctPdf(row.pct)]),
+      body: reach.byYearLevel.map((row) => [row.key, row.students, isTooFew(row.students) ? TOO_FEW_TEXT : row.reached, reachPct(row)]),
       fill: [79, 70, 229],
       fontSize: 10,
       note:

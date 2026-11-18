@@ -85,9 +85,9 @@ import {
   AGE_NOT_SPECIFIED,
   ageBandOf,
   hasActiveFilters as anyFilterActive,
-  isSmallGroup,
-  smallGroupNote,
-  withSmallGroupNote,
+  TOO_FEW_TEXT,
+  isTooFew,
+  tooFewWithCount,
   type AnalyticsFilters,
 } from "../../lib/analyticsFilters";
 import { buildAnalyticsPdf, type ReachPdf } from "../../lib/analyticsReportPdf";
@@ -100,7 +100,6 @@ import {
 } from "../../lib/materialReach";
 import {
   AGE_BRACKETS,
-  SMALL_SAMPLE_N,
   pairedTTest,
   formatPValue,
   yearLevelLabel,
@@ -1589,8 +1588,8 @@ export default function AnalyticsDashboard() {
     });
   }, [filteredSurveyResponses, surveys]);
 
-  // Small groups (PHASE 57): scores are always shown; a group of fewer than 5 DISTINCT
-  // students carries the note "n = X — small group, interpret with caution".
+  // Groups of fewer than 5 DISTINCT students show "Too few to report" instead of any score or percentage
+  // (see analyticsFilters.ts). The student count stays.
   const studentOfResponse = (response: SurveyResponse) =>
     userIdToStudentId[safeString(response.user_id)] ||
     safeString(response.student_id) ||
@@ -1603,8 +1602,8 @@ export default function AnalyticsDashboard() {
         : null;
 
     const overallStudents = new Set(scoredSurveyResponses.map(studentOfResponse)).size;
-    const overallSmall = isSmallGroup(overallStudents);
-    const overall = average(scoredSurveyResponses.map((r) => r.percentage || 0));
+    const overallTooFew = isTooFew(overallStudents);
+    const overall = overallTooFew ? null : average(scoredSurveyResponses.map((r) => r.percentage || 0));
 
     const groupBy = (
       keyFn: (profile: Profile | undefined) => string
@@ -1623,12 +1622,13 @@ export default function AnalyticsDashboard() {
 
       return Object.entries(buckets)
         .map(([label, { values, students }]) => {
+          const tooFew = isTooFew(students.size);
           return {
             label,
-            average: average(values) ?? 0,
+            average: tooFew ? null : average(values) ?? 0,
             count: values.length,
             students: students.size,
-            small: isSmallGroup(students.size),
+            tooFew,
           };
         })
         .sort((a, b) => b.count - a.count);
@@ -1636,7 +1636,7 @@ export default function AnalyticsDashboard() {
 
     return {
       overall,
-      overallSmall,
+      overallTooFew,
       overallStudents,
       totalResponses: scoredSurveyResponses.length,
       byYearLevel: groupBy((p) => getYearLevel(p?.year_level)),
@@ -1684,13 +1684,14 @@ export default function AnalyticsDashboard() {
         const program = programs.find(
           (p) => safeString(p.id) === programId
         );
+        const tooFew = isTooFew(students.size);
         return {
           programId,
           name: program ? getProgramName(program) : `Program #${programId}`,
-          average: Math.round(values.reduce((sum, v) => sum + v, 0) / values.length),
+          average: tooFew ? null : Math.round(values.reduce((sum, v) => sum + v, 0) / values.length),
           count: values.length,
           students: students.size,
-          small: isSmallGroup(students.size),
+          tooFew,
         };
       })
       .sort((a, b) => b.count - a.count);
@@ -1752,16 +1753,17 @@ export default function AnalyticsDashboard() {
 
     return GUIDANCE_SERVICES.map((service) => {
       const bucket = scoreBuckets[service];
+      const tooFew = bucket ? isTooFew(bucket.students.size) : false;
 
       return {
         service,
         programCount: programCounts[service] || 0,
         averageScore:
-          bucket && bucket.values.length > 0
+          bucket && bucket.values.length > 0 && !tooFew
             ? Math.round(bucket.values.reduce((sum, v) => sum + v, 0) / bucket.values.length)
             : null,
         students: bucket ? bucket.students.size : 0,
-        small: bucket ? isSmallGroup(bucket.students.size) : false,
+        tooFew,
       };
     });
   }, [scopedPrograms, scoredSurveyResponses, surveys, userIdToStudentId]);
@@ -1833,7 +1835,8 @@ export default function AnalyticsDashboard() {
         reached,
         notReached: total - reached,
         total,
-        reachedPct: total > 0 ? Math.round((reached / total) * 100) : 0,
+        // under 5 students: no percentage
+        reachedPct: isTooFew(total) ? null : total > 0 ? Math.round((reached / total) * 100) : 0,
       }))
       .sort((a, b) => b.total - a.total);
   }, [filteredSurveyResponses, surveys, userIdToStudentId, profileByStudentId]);
@@ -1938,10 +1941,10 @@ export default function AnalyticsDashboard() {
     return Object.entries(buckets)
       .map(([category, { opened, notOpened }]) => {
         // Each side is judged on its own number of distinct students.
-        const openedSmall = isSmallGroup(opened.students.size);
-        const notOpenedSmall = isSmallGroup(notOpened.students.size);
-        const openedAvg = average(opened.values);
-        const notOpenedAvg = average(notOpened.values);
+        const openedSmall = isTooFew(opened.students.size);
+        const notOpenedSmall = isTooFew(notOpened.students.size);
+        const openedAvg = openedSmall ? null : average(opened.values);
+        const notOpenedAvg = notOpenedSmall ? null : average(notOpened.values);
         return {
           category,
           openedAvg,
@@ -2662,16 +2665,16 @@ export default function AnalyticsDashboard() {
   // downloads, so that section isn't duplicated here — Recent IEC
   // Materials is kept since it's the one piece the old Export Report
   // never had.
-  // A score cell: the real score, followed by the small-group note when the group
-  // has fewer than 5 students; "No data" when there is nothing to show.
+  // A score cell: "Too few to report" when the group has fewer than 5 students, otherwise the score;
+  // "No data" when there is nothing to show.
   const scoreCell = (value: number | null, students: number) =>
-    value !== null ? withSmallGroupNote(`${value}%`, students) : "No data";
+    isTooFew(students) ? TOO_FEW_TEXT : value !== null ? `${value}%` : "No data";
 
   const [generatingExcel, setGeneratingExcel] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
 
-  // Learning gain (pre-test vs post-test) under the current filters. A group of
-  // fewer than 5 paired students is labelled "small group" but its scores are shown.
+  // Learning gain (pre-test vs post-test) under the current filters. A row for fewer than 5 STUDENTS shows its
+  // counts and "Too few to report" in place of every score, the gain, the normalized gain and the t-test.
   // "p < .001" / "p = .012" like the card, or n/a when a t-test cannot be worked out.
   const pairedPCell = (row: any) => {
     const test = pairedTTest(
@@ -2700,34 +2703,33 @@ export default function AnalyticsDashboard() {
 
     return {
       title: "Learning gain (pre vs post)",
-      head: ["Group", "Paired students", "Mean pre-test", "Mean post-test", "Mean gain", "Normalized gain", "Paired t-test"],
+      head: ["Group", "Students", "Matched records", "Mean pre-test", "Mean post-test", "Mean gain", "Normalized gain", "Paired t-test"],
       rows: rows
         .filter((row) => row.dimension === "overall" || row.dimension === "program")
         .map((row) => {
+          const isOverall = row.dimension === "overall";
+          const records = Number(row.paired_n) || 0;
+          // A program row has one record per student; the overall row needs the student-level count.
+          const students: number | null = isOverall ? (studentTest ? studentTest.students : null) : records;
+          const hidden = students === null ? "Not available" : isTooFew(students) ? TOO_FEW_TEXT : null;
           const gain =
             row.mean_gain === null || row.mean_gain === undefined
               ? "—"
               : `${Number(row.mean_gain) > 0 ? "+" : ""}${Number(row.mean_gain).toFixed(1)} pts`;
           return [
-            withSmallGroupNote(
-              row.dimension === "overall" ? "All paired students" : programTitles.get(String(row.key)) || `Program ${row.key}`,
-              Number(row.paired_n) || 0
-            ),
-            Number(row.paired_n) || 0,
-            pct(row.mean_pre),
-            pct(row.mean_post),
-            gain,
+            isOverall ? "All paired students" : programTitles.get(String(row.key)) || `Program ${row.key}`,
+            students === null ? "—" : students,
+            records,
+            hidden ?? pct(row.mean_pre),
+            hidden ?? pct(row.mean_post),
+            hidden ?? gain,
             // Same values as the Learning gain card: group-level (post - pre) / (100 - pre) and the paired t-test p.
-            row.norm_gain === null || row.norm_gain === undefined ? "—" : Number(row.norm_gain).toFixed(2),
+            hidden ?? (row.norm_gain === null || row.norm_gain === undefined ? "—" : Number(row.norm_gain).toFixed(2)),
             // The overall row is tested across students (each counts once); a program row has one record per student.
-            row.dimension === "overall"
-              ? studentTest?.pairedTTest
-                ? studentTest.pairedTTest.pValue
-                : "n/a"
-              : pairedPCell(row),
+            hidden ?? (isOverall ? (studentTest?.pairedTTest ? studentTest.pairedTTest.pValue : "n/a") : pairedPCell(row)),
           ];
         }),
-      note: `Paired students only (both a pre-test and a post-test). A group under 5 paired students is shown with a caution note.${
+      note: `Paired students only (both a pre-test and a post-test). A row for fewer than 5 students shows only its counts: every score is replaced by "Too few to report".${
         studentTest?.pairedTTest
           ? ` Overall paired t-test (${studentTest.pairedTTest.students} students): t(${studentTest.pairedTTest.df}) = ${studentTest.pairedTTest.t.toFixed(2)}, ${studentTest.pairedTTest.pValue}. Means are from matched records; the test averages each student's records so each student counts once.`
           : ""
@@ -2751,7 +2753,6 @@ export default function AnalyticsDashboard() {
     reach: Awaited<ReturnType<typeof fetchMaterialReach>> | null,
     learning: ReportSection | null
   ): ReportModel => {
-    const small = (n: number) => (n < SMALL_SAMPLE_N ? ` (${smallGroupNote(n)})` : "");
     const sections: ReportSection[] = [
       { title: "Overview metrics", head: ["Metric", "Value"], rows: getReportRows().slice(1) as (string | number)[][] },
       {
@@ -2803,13 +2804,13 @@ export default function AnalyticsDashboard() {
       sections.push({
         title: "Material reach by course",
         head: ["Course", "Students", "Opened at least one", "Reached"],
-        rows: reach.by_course.map((row) => [`${row.key}${small(row.students)}`, row.students, row.reached, pctPdf(row.pct)]),
+        rows: reach.by_course.map((row) => [row.key, row.students, isTooFew(row.students) ? TOO_FEW_TEXT : row.reached, reachPctText(row)]),
         note: "Percentages are based on students with an account in the system, not on total enrollment.",
       });
       sections.push({
         title: "Material reach by year level",
         head: ["Year level", "Students", "Opened at least one", "Reached"],
-        rows: reach.by_year_level.map((row) => [`${row.key}${small(row.students)}`, row.students, row.reached, pctPdf(row.pct)]),
+        rows: reach.by_year_level.map((row) => [row.key, row.students, isTooFew(row.students) ? TOO_FEW_TEXT : row.reached, reachPctText(row)]),
       });
     }
 
@@ -2847,6 +2848,8 @@ export default function AnalyticsDashboard() {
   };
 
   const pctPdf = (pct: number | null) => (pct === null ? "—" : `${pct}%`);
+  // A reach percentage, or "Too few to report" for a course / year level with fewer than 5 students.
+  const reachPctText = (row: { students: number; pct: number | null }) => (isTooFew(row.students) ? TOO_FEW_TEXT : pctPdf(row.pct));
 
   const exportReportPDF = async () => {
     setGeneratingReport(true);
@@ -2996,9 +2999,8 @@ export default function AnalyticsDashboard() {
   const handleGenerateInsight = async (regenerate = false) => {
     setInsightError(null);
 
-    // Kept on purpose (PHASE 57): the page and the exports now show small groups, but fewer than 5
-    // students are still not sent to the external AI service.
-    if (hasActiveFilters && isSmallGroup(totalStudents)) {
+    // Fewer than 5 students under the filters: nothing is sent to the external AI service.
+    if (hasActiveFilters && isTooFew(totalStudents)) {
       setInsight(null);
       setInsightError("Too few students match these filters to send to the AI Insight (fewer than 5). Remove some filters and try again.");
       return;
@@ -3047,7 +3049,7 @@ export default function AnalyticsDashboard() {
     setInsightFromBrowser(false);
 
     // Filters that leave fewer than 5 students cannot be sent to the AI, so there is nothing to look up.
-    if (hasActiveFilters && isSmallGroup(totalStudents)) return;
+    if (hasActiveFilters && isTooFew(totalStudents)) return;
 
     const timer = window.setTimeout(async () => {
       let reach = insightReachRef.current;
@@ -3773,13 +3775,15 @@ export default function AnalyticsDashboard() {
                 info="The average of every scored answer across all awareness checks, shown as a percentage. No list has a matching count."
                 title="Overall average score"
                 value={
-                  awarenessAnalytics.overall !== null
-                    ? `${awarenessAnalytics.overall}%`
-                    : "No data"
+                  awarenessAnalytics.overallTooFew
+                    ? TOO_FEW_TEXT
+                    : awarenessAnalytics.overall !== null
+                      ? `${awarenessAnalytics.overall}%`
+                      : "No data"
                 }
                 description={
-                  awarenessAnalytics.overallSmall
-                    ? `Across all knowledge assessments · ${smallGroupNote(awarenessAnalytics.overallStudents)}`
+                  awarenessAnalytics.overallTooFew
+                    ? `Across all knowledge assessments · ${tooFewWithCount(awarenessAnalytics.overallStudents)}`
                     : "Across all knowledge assessments"
                 }
                 icon={Trophy}
@@ -3853,10 +3857,10 @@ export default function AnalyticsDashboard() {
                 </ResponsiveContainer>
               )}
 
-              {programAwarenessAnalytics.some((p) => p.small) && (
+              {programAwarenessAnalytics.some((p) => p.tooFew) && (
                 <ul className="m-0 mt-3 p-0 list-none text-[13px] font-semibold text-[#92400E]">
-                  {programAwarenessAnalytics.filter((p) => p.small).map((p) => (
-                    <li key={p.programId}>{p.name}: {smallGroupNote(p.students)}</li>
+                  {programAwarenessAnalytics.filter((p) => p.tooFew).map((p) => (
+                    <li key={p.programId}>{p.name}: {TOO_FEW_TEXT} ({p.students} {p.students === 1 ? "student" : "students"}, {p.count} answers)</li>
                   ))}
                 </ul>
               )}
@@ -3898,18 +3902,22 @@ export default function AnalyticsDashboard() {
                                 ({row.count})
                               </span>
                             </span>
-                            <span className="text-xs font-black text-indigo-600">
-                              {row.average}%
-                            </span>
+                            {row.tooFew || row.average === null ? (
+                              <span className="text-xs font-bold text-[#92400E]">{TOO_FEW_TEXT}</span>
+                            ) : (
+                              <span className="text-xs font-black text-indigo-600">
+                                {row.average}%
+                              </span>
+                            )}
                           </div>
                           <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
                             <div
                               className="h-full bg-indigo-600 rounded-full"
-                              style={{ width: `${row.average}%` }}
+                              style={{ width: `${row.tooFew || row.average === null ? 0 : row.average}%` }}
                             />
                           </div>
-                          {row.small && (
-                            <p className="m-0 mt-1 text-[12px] font-semibold text-[#92400E]">{smallGroupNote(row.students)}</p>
+                          {row.tooFew && (
+                            <p className="m-0 mt-1 text-[12px] font-semibold text-[#92400E]">{row.students} {row.students === 1 ? "student" : "students"}, {row.count} answers</p>
                           )}
                         </div>
                       ))}
@@ -3948,13 +3956,13 @@ export default function AnalyticsDashboard() {
                           {row.programCount}
                         </td>
                         <td className="py-3 text-xs font-black">
-                          {row.averageScore !== null ? (
+                          {row.tooFew ? (
                             <>
-                              <span className="text-indigo-600">{row.averageScore}%</span>
-                              {row.small && (
-                                <span className="block text-[12px] font-semibold text-[#92400E]">{smallGroupNote(row.students)}</span>
-                              )}
+                              <span className="text-[#92400E] font-bold">{TOO_FEW_TEXT}</span>
+                              <span className="block text-[12px] font-semibold text-[#92400E]">{row.students} {row.students === 1 ? "student" : "students"}</span>
                             </>
+                          ) : row.averageScore !== null ? (
+                            <span className="text-indigo-600">{row.averageScore}%</span>
                           ) : (
                             <span className="text-slate-300 font-bold">No data</span>
                           )}
@@ -4093,13 +4101,17 @@ export default function AnalyticsDashboard() {
                             {row.total}
                           </td>
                           <td className="py-3 text-xs font-black">
-                            <span
-                              className={
-                                row.reachedPct < 50 ? "text-rose-500" : "text-indigo-600"
-                              }
-                            >
-                              {row.reachedPct}%
-                            </span>
+                            {row.reachedPct === null ? (
+                              <span className="text-[#92400E] font-bold">{TOO_FEW_TEXT}</span>
+                            ) : (
+                              <span
+                                className={
+                                  row.reachedPct < 50 ? "text-rose-500" : "text-indigo-600"
+                                }
+                              >
+                                {row.reachedPct}%
+                              </span>
+                            )}
                           </td>
                         </tr>
                       ))}

@@ -142,23 +142,22 @@ export function describeFilters(filters: AnalyticsFilters, programName?: string)
   return `Filters: ${parts.join('; ')}`;
 }
 
-// ----- The small-group note ----------------------------------------------
+// ----- Groups of fewer than 5 STUDENTS ------------------------------------
 //
-// Nothing is withheld any more (PHASE 57). A group of 1 to 4 students shows its
-// real numbers, with "n = X — small group, interpret with caution" next to it.
-// This applies on the page, in the PDF and in the Excel export. The learning-gain
-// SQL no longer hides scores either (v_min_group = 1 in PHASE 57).
-//
-// The AI insight is the one exception, on purpose: its own guard still refuses to
-// send a filtered group of fewer than MIN_GROUP_SIZE students to the external AI
-// service (see handleGenerateInsight).
+// A group (a filter result, or one row of a breakdown: age, course, campus, year level, gender, PWD, IP,
+// program) with fewer than 5 STUDENTS shows only how many students (and records) it has. Every score, mean,
+// gain, normalized gain and percentage is replaced by "Too few to report". The test is on STUDENTS, never on
+// records: 9 records from 2 students is a group of 2. Overall results and groups of 5 or more are unchanged.
+// This one rule is used by the page, the PDF, the Excel export and the AI Insight.
 
 export const MIN_GROUP_SIZE = 5;
-export const isSmallGroup = (students: number) => students > 0 && students < MIN_GROUP_SIZE;
-export const smallGroupNote = (students: number) => `n = ${students} — small group, interpret with caution`;
-// "Label (n = 3 — small group, interpret with caution)" when the group is small, the label alone otherwise.
-export const withSmallGroupNote = (label: string, students: number) =>
-  isSmallGroup(students) ? `${label} (${smallGroupNote(students)})` : label;
+export const TOO_FEW_TEXT = 'Too few to report';
+// 1 to 4 students. (0 students is "no data", not "too few".)
+export const isTooFew = (students: number) => students > 0 && students < MIN_GROUP_SIZE;
+// "Too few to report (3 students)": for places that have no separate count next to the cell.
+export const tooFewWithCount = (students: number) => `${TOO_FEW_TEXT} (${students} ${students === 1 ? 'student' : 'students'})`;
+// A cell: the value, or "Too few to report" when the group has fewer than 5 students.
+export const shownUnlessTooFew = (value: string, students: number) => (isTooFew(students) ? TOO_FEW_TEXT : value);
 // Page 1 of an export and the Analytics page, when the filters match nobody.
 export const NO_MATCH_TEXT =
   'No students match the selected filters (0 students). Remove some filters and export again.';

@@ -7,6 +7,8 @@ export interface StudentLevelTest {
   matchedRecords: number;
   studentLevelMeans: { preTestMeanPercent: number; postTestMeanPercent: number; gainPoints: number } | null;
   pairedTTest: { students: number; t: number; df: number; pValue: string; significantAtP05: boolean } | null;
+  // DISTINCT students behind every group of the card's breakdowns: { dimension: { key: students } }.
+  groupStudents?: Record<string, Record<string, number>>;
 }
 
 // params: the same object the card sends to learning_gain_summary (buildLearningGainParams).

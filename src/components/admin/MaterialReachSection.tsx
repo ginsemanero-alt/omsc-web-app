@@ -1,4 +1,4 @@
-import { AlertTriangle, Loader2, Send } from "lucide-react";
+import { Loader2, Send } from "lucide-react";
 import {
   BarChart,
   Bar,
@@ -18,12 +18,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../ui/select";
-import { SMALL_SAMPLE_N } from "../../lib/learningGain";
+import { TOO_FEW_TEXT, isTooFew } from "../../lib/analyticsFilters";
 import type { MaterialReachRow, MaterialReachSummary } from "../../lib/materialReach";
 
 // Material reach by course: how many students opened at least one linked
 // IEC material (PHASE 32). Presentational — the dashboard owns the data
-// (so the PDF export can use it) and the filters. Counts only.
+// (so the PDF export can use it) and the filters. A course or year level with fewer than 5 students shows only
+// its student count: "Too few to report" replaces how many opened and the percentage.
 
 interface Props {
   data: MaterialReachSummary | null;
@@ -36,15 +37,6 @@ interface Props {
 }
 
 const BAR_COLOR = "#4f46e5";
-
-function SmallSampleBadge({ n }: { n: number }) {
-  return (
-    <span className="inline-flex items-center gap-1 px-2 py-[3px] rounded-full bg-[#FEF3C7] text-[#92400E] text-xs font-bold whitespace-nowrap">
-      <AlertTriangle className="w-2.5 h-2.5" aria-hidden="true" />
-      n = {n} — small group, interpret with caution
-    </span>
-  );
-}
 
 const pctLabel = (pct: number | null) => (pct === null ? "—" : `${pct}%`);
 
@@ -65,13 +57,18 @@ function ReachTable({ title, rows }: { title: string; rows: MaterialReachRow[] }
             <tr key={row.key} className="border-b border-[#F0F1F7] last:border-0">
               <td className="py-2.5 pr-3 font-semibold text-[#1E1B4B]">
                 <span className="mr-2">{row.key}</span>
-                {row.students < SMALL_SAMPLE_N && <SmallSampleBadge n={row.students} />}
               </td>
               <td className="py-2.5 px-3 text-right tabular-nums">{row.students}</td>
-              <td className="py-2.5 px-3 text-right tabular-nums">{row.reached}</td>
-              <td className="py-2.5 pl-3 text-right tabular-nums font-bold text-[#1E1B4B]">
-                {pctLabel(row.pct)}
-              </td>
+              {isTooFew(row.students) ? (
+                <td colSpan={2} className="py-2.5 pl-3 text-right text-xs font-bold text-[#92400E]">{TOO_FEW_TEXT}</td>
+              ) : (
+                <>
+                  <td className="py-2.5 px-3 text-right tabular-nums">{row.reached}</td>
+                  <td className="py-2.5 pl-3 text-right tabular-nums font-bold text-[#1E1B4B]">
+                    {pctLabel(row.pct)}
+                  </td>
+                </>
+              )}
             </tr>
           ))}
         </tbody>
@@ -90,6 +87,9 @@ export default function MaterialReachSection({
   onIncludeTestChange,
 }: Props) {
   const courses = data?.by_course ?? [];
+  // The chart shows only courses of 5 or more students; the others are listed in the table as "Too few to report".
+  const chartCourses = courses.filter((row) => !isTooFew(row.students));
+  const hiddenCourses = courses.filter((row) => isTooFew(row.students));
   const years = data?.by_year_level ?? [];
   const programs = data?.options.iec_programs ?? [];
   const noLinks = !!data && data.linked_materials === 0;
@@ -164,13 +164,19 @@ export default function MaterialReachSection({
             )}
 
             <p className="m-0 text-sm text-[#334155]">
-              Overall: <strong>{data.overall.reached}</strong> of <strong>{data.overall.students}</strong> students
-              ({pctLabel(data.overall.pct)})
+              {isTooFew(data.overall.students) ? (
+                <>Overall: <strong>{TOO_FEW_TEXT}</strong> ({data.overall.students} {data.overall.students === 1 ? "student" : "students"})</>
+              ) : (
+                <>
+                  Overall: <strong>{data.overall.reached}</strong> of <strong>{data.overall.students}</strong> students
+                  ({pctLabel(data.overall.pct)})
+                </>
+              )}
             </p>
 
             <div role="img" aria-label="Horizontal bar chart: percentage of students reached, per course">
-              <ResponsiveContainer width="100%" height={Math.max(160, courses.length * 40 + 40)}>
-                <BarChart data={courses} layout="vertical" margin={{ top: 4, right: 24, bottom: 4, left: 8 }}>
+              <ResponsiveContainer width="100%" height={Math.max(160, chartCourses.length * 40 + 40)}>
+                <BarChart data={chartCourses} layout="vertical" margin={{ top: 4, right: 24, bottom: 4, left: 8 }}>
                   <CartesianGrid strokeDasharray="3 3" horizontal={false} />
                   <XAxis type="number" domain={[0, 100]} tickFormatter={(v) => `${v}%`} />
                   <YAxis type="category" dataKey="key" width={150} tick={{ fontSize: 12 }} interval={0} />
@@ -181,13 +187,19 @@ export default function MaterialReachSection({
                     ]}
                   />
                   <Bar dataKey="pct" radius={[0, 6, 6, 0]}>
-                    {courses.map((row) => (
-                      <Cell key={row.key} fill={BAR_COLOR} fillOpacity={row.students < SMALL_SAMPLE_N ? 0.45 : 1} />
+                    {chartCourses.map((row) => (
+                      <Cell key={row.key} fill={BAR_COLOR} />
                     ))}
                   </Bar>
                 </BarChart>
               </ResponsiveContainer>
             </div>
+
+            {hiddenCourses.length > 0 && (
+              <p className="m-0 text-xs font-semibold text-[#92400E]">
+                Not in the chart ({TOO_FEW_TEXT}): {hiddenCourses.map((row) => `${row.key} (${row.students} ${row.students === 1 ? "student" : "students"})`).join(", ")}
+              </p>
+            )}
 
             <ReachTable title="Course" rows={courses} />
             <ReachTable title="Year level" rows={years} />
@@ -201,7 +213,7 @@ export default function MaterialReachSection({
         </p>
         <p className="m-0">
           Material views are recorded only since IEC materials were linked to programs, so reach for
-          earlier students may be understated. <strong>Small group</strong> marks groups under {SMALL_SAMPLE_N} students (paler bars); their numbers are real, so interpret them with caution.
+          earlier students may be understated. A course or year level of fewer than 5 students shows only its student count: <strong>{TOO_FEW_TEXT}</strong>.
         </p>
       </div>
     </Card>

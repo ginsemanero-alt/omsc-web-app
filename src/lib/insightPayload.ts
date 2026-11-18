@@ -5,10 +5,12 @@
 // Rules this file follows:
 //   * every count says whether it is STUDENTS or RECORDS;
 //   * a percentage is only sent under a name that says what it is (no bare "average score");
+//   * a group of fewer than 5 STUDENTS is sent as its student count only, flagged tooFewToReport: no score,
+//     mean, gain or percentage (the AI is told to write "too few to report" for it);
 //   * the mixed "latest attempt" averages of the Knowledge awareness section are NOT sent: the pre-test mean,
 //     post-test mean, gain and normalized gain in learningGain are the one measure.
 import type { MaterialReachSummary } from './materialReach';
-import { MIN_GROUP_SIZE } from './analyticsFilters';
+import { isTooFew } from './analyticsFilters';
 
 export interface InsightPayloadInput {
   filtersActive: boolean;
@@ -41,7 +43,7 @@ export interface InsightPayloadInput {
     byAgeBand: { group: string; count: number }[];
     byCampus: { name: string; value: number }[];
   };
-  programParticipationByCourse: { course: string; reached: number; notReached: number; total: number; reachedPct: number }[];
+  programParticipationByCourse: { course: string; reached: number; notReached: number; total: number; reachedPct: number | null }[];
   materialReach: MaterialReachSummary | null;
 }
 
@@ -84,13 +86,17 @@ export function buildInsightPayload(i: InsightPayloadInput): Record<string, unkn
     },
     programParticipationByCourse: {
       note: 'STUDENTS who answered a question about joining a guidance program, by course.',
-      rows: i.programParticipationByCourse.map((r) => ({
-        course: r.course,
-        studentsWhoReportedJoiningAProgram: r.reached,
-        studentsWhoDidNot: r.notReached,
-        studentsTotal: r.total,
-        percentOfStudentsWhoReportedJoining: r.reachedPct,
-      })),
+      rows: i.programParticipationByCourse.map((r) =>
+        isTooFew(r.total)
+          ? { course: r.course, studentsTotal: r.total, tooFewToReport: true }
+          : {
+              course: r.course,
+              studentsWhoReportedJoiningAProgram: r.reached,
+              studentsWhoDidNot: r.notReached,
+              studentsTotal: r.total,
+              percentOfStudentsWhoReportedJoining: r.reachedPct,
+            }
+      ),
     },
     knowledgeAssessment: {
       note:
@@ -106,14 +112,16 @@ export function buildInsightPayload(i: InsightPayloadInput): Record<string, unkn
           studentsWithAnAccount: reach.overall.students,
           studentsWhoOpenedAtLeastOneLinkedMaterial: reach.overall.reached,
           percentOfStudentsWithAnAccountWhoOpenedAtLeastOne: reach.overall.pct,
-          byCourse: reach.by_course.map((row) => ({
-            course: row.key,
-            studentsWithAnAccount: row.students,
-            studentsWhoOpenedAtLeastOne: row.reached,
-            percentOfStudentsWhoOpened: row.pct,
-            smallGroup: row.students < MIN_GROUP_SIZE,
-            basedOnStudents: row.students,
-          })),
+          byCourse: reach.by_course.map((row) =>
+            isTooFew(row.students)
+              ? { course: row.key, studentsWithAnAccount: row.students, tooFewToReport: true }
+              : {
+                  course: row.key,
+                  studentsWithAnAccount: row.students,
+                  studentsWhoOpenedAtLeastOne: row.reached,
+                  percentOfStudentsWhoOpened: row.pct,
+                }
+          ),
         }
       : { unavailable: true },
   };

@@ -38,7 +38,7 @@ import {
   type LearningGainRow,
   type LearningGainSummary,
 } from "../../lib/learningGain";
-import { ALL, MIN_GROUP_SIZE, isSmallGroup, smallGroupNote, type AnalyticsFilters } from "../../lib/analyticsFilters";
+import { ALL, MIN_GROUP_SIZE, TOO_FEW_TEXT, isTooFew, type AnalyticsFilters } from "../../lib/analyticsFilters";
 import { fetchStudentLevelTest, type StudentLevelTest } from "../../lib/learningGainStudents";
 
 /* =========================================================
@@ -83,9 +83,12 @@ const EMPTY_OPTIONS: LearningGainOptions = {
   years: [],
 };
 
-// A display row: the SQL aggregate plus its label and t-test.
+// A display row: the SQL aggregate plus its label. `students` is the number of DISTINCT students behind it
+// (the SQL only counts records); null = not known yet. A row of fewer than 5 students, or of an unknown number,
+// shows no score: only its counts.
 interface DisplayRow extends LearningGainRow {
   label: string;
+  students: number | null;
 }
 
 function fmtPct(value: number | null): string {
@@ -212,8 +215,23 @@ export default function LearningGainSection({ filters }: { filters: AnalyticsFil
       .map((program) => ({
         ...(byKey.get(String(program.id)) || emptyRow("program", String(program.id))),
         label: program.title,
+        // one record per student in a program, so records = students here
+        students: (byKey.get(String(program.id)) || emptyRow("program", String(program.id))).paired_n,
       }));
   }, [summary, filters.program]);
+
+  // How many STUDENTS are behind a group. Exact when the server has counted them; otherwise a safe lower bound
+  // (a student has at most one record per program): 5 or more records per program-count means at least 5 students.
+  // null = not known, and then the scores stay hidden.
+  const maxRecordsPerStudent = Math.max(1, summary.options.programs.length);
+  const studentsFor = (dimension: string, key: string, pairedN: number): number | null => {
+    if (pairedN === 0) return 0;
+    const exact = dimension === "overall" ? studentTest?.students : studentTest?.groupStudents?.[dimension]?.[key];
+    if (exact !== undefined && exact !== null) return exact;
+    const atLeast = Math.ceil(pairedN / maxRecordsPerStudent);
+    return atLeast >= MIN_GROUP_SIZE ? atLeast : null;
+  };
+  const scoresHidden = (students: number | null) => students === null || isTooFew(students);
 
   const breakdownRows: DisplayRow[] = useMemo(() => {
     const byKey = new Map(
@@ -246,10 +264,10 @@ export default function LearningGainSection({ filters }: { filters: AnalyticsFil
 
     const keys = [...new Set([...expected, ...byKey.keys()])];
 
-    const rows = keys.map((key) => ({
-      ...(byKey.get(key) || emptyRow(breakdown, key)),
-      label: groupLabel(breakdown, key),
-    }));
+    const rows = keys.map((key) => {
+      const base = byKey.get(key) || emptyRow(breakdown, key);
+      return { ...base, label: groupLabel(breakdown, key), students: studentsFor(breakdown, key, base.paired_n) };
+    });
 
     // Age and year level keep their natural order; the rest go
     // largest group first. "Not specified" / "Outside brackets" last.
@@ -277,23 +295,26 @@ export default function LearningGainSection({ filters }: { filters: AnalyticsFil
         b.paired_n - a.paired_n ||
         a.label.localeCompare(b.label)
     );
-  }, [summary, breakdown]);
+  }, [summary, breakdown, studentTest]);
+
+  const overallStudents = studentsFor("overall", "All", overall.paired_n);
+  const overallHidden = scoresHidden(overallStudents);
 
   const programChartData = programRows
-    .filter((row) => row.paired_n > 0 && row.mean_pre !== null && row.mean_post !== null)
+    .filter((row) => row.paired_n > 0 && row.mean_pre !== null && row.mean_post !== null && !scoresHidden(row.students))
     .map((row) => ({
       name: row.label,
       pre: row.mean_pre,
       post: row.mean_post,
-      n: row.paired_n,
+      n: row.students as number,
     }));
 
   const gainChartData = breakdownRows
-    .filter((row) => row.paired_n > 0 && row.mean_gain !== null)
+    .filter((row) => row.paired_n > 0 && row.mean_gain !== null && !scoresHidden(row.students))
     .map((row) => ({
       name: row.label,
       gain: row.mean_gain as number,
-      n: row.paired_n,
+      n: row.students as number,
     }));
 
   const overallLevel = normalizedGainLevel(overall.norm_gain);
@@ -365,57 +386,59 @@ export default function LearningGainSection({ filters }: { filters: AnalyticsFil
           <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3 md:gap-3.5">
             <div className="px-[22px] py-5 rounded-[26px] bg-white flex flex-col gap-1 min-w-0">
               <span className="text-[13px] font-semibold text-[#5B6477]">Students with both tests</span>
-              <span className="font-bricolage font-extrabold text-[36px] leading-tight text-[#1E1B4B]">{overall.paired_n}</span>
-              {isSmallGroup(overall.paired_n) && (
-                <span className="text-xs font-semibold text-[#92400E]">{smallGroupNote(overall.paired_n)}</span>
-              )}
+              <span className="font-bricolage font-extrabold text-[36px] leading-tight text-[#1E1B4B]">{overallStudents === null ? "…" : overallStudents}</span>
+              <span className="text-xs text-[#5B6477]">{overall.paired_n} matched records</span>
             </div>
             <div className="px-[22px] py-5 rounded-[26px] bg-white flex flex-col gap-1 min-w-0">
               <span className="text-[13px] font-semibold text-[#5B6477]">Mean pre-test</span>
-              <span className="font-bricolage font-extrabold text-[36px] leading-tight text-[#1E1B4B]">{fmtPct(overall.mean_pre)}</span>
+              <span className="font-bricolage font-extrabold text-[36px] leading-tight text-[#1E1B4B]">{overallHidden ? <TooFewText /> : fmtPct(overall.mean_pre)}</span>
             </div>
             <div className="px-[22px] py-5 rounded-[26px] bg-white flex flex-col gap-1 min-w-0">
               <span className="text-[13px] font-semibold text-[#5B6477]">Mean post-test</span>
-              <span className="font-bricolage font-extrabold text-[36px] leading-tight text-[#1E1B4B]">{fmtPct(overall.mean_post)}</span>
+              <span className="font-bricolage font-extrabold text-[36px] leading-tight text-[#1E1B4B]">{overallHidden ? <TooFewText /> : fmtPct(overall.mean_post)}</span>
             </div>
             <div className="px-[22px] py-5 rounded-[26px] bg-[#D1FAE5] flex flex-col gap-1 min-w-0">
               <span className="text-[13px] font-semibold text-[#065F46]">Mean gain</span>
-              <span className="font-bricolage font-extrabold text-[36px] leading-tight text-[#065F46]">{fmtGain(overall.mean_gain)}</span>
+              <span className="font-bricolage font-extrabold text-[36px] leading-tight text-[#065F46]">{overallHidden ? <TooFewText /> : fmtGain(overall.mean_gain)}</span>
               <span className="text-xs text-[#065F46]">
-                {overall.paired_n > 0 && overall.norm_gain === null
+                {overallHidden
+                  ? TOO_FEW_TEXT
+                  : overall.paired_n > 0 && overall.norm_gain === null
                     ? "Normalized gain: pre-test mean is 100%, no room to gain"
                     : `Normalized gain ${fmtG(overall.norm_gain)}`}
               </span>
-              {overallLevel && <span className="self-start mt-1"><GainLevelBadge level={overallLevel} /></span>}
+              {!overallHidden && overallLevel && <span className="self-start mt-1"><GainLevelBadge level={overallLevel} /></span>}
             </div>
             <div className="col-span-2 lg:col-span-1 px-[22px] py-5 rounded-[26px] bg-[#1E1B4B] text-white flex flex-col gap-1 min-w-0">
               {/* The significance test counts each STUDENT once (their records are averaged), so it is not the
                   record-level test the means above come from. */}
               <span className="text-[13px] font-semibold text-[#FBBF24]">
-                {studentTest?.pairedTTest ? `Paired t-test (${studentTest.pairedTTest.students} students)` : "Paired t-test"}
+                {studentTest && studentTest.pairedTTest && !isTooFew(studentTest.students) ? `Paired t-test (${studentTest.pairedTTest.students} students)` : studentTest && isTooFew(studentTest.students) ? `Paired t-test (${studentTest.students} students)` : "Paired t-test"}
               </span>
               <span className="font-bricolage font-extrabold text-[22px] leading-tight">
                 {studentTest === undefined
                   ? "Working it out…"
                   : studentTest === null
                     ? "Not available right now"
-                    : studentTest.pairedTTest
-                      ? `t(${studentTest.pairedTTest.df}) = ${studentTest.pairedTTest.t.toFixed(2)}, ${studentTest.pairedTTest.pValue}`
-                      : "Not enough data"}
+                    : isTooFew(studentTest.students)
+                      ? TOO_FEW_TEXT
+                      : studentTest.pairedTTest
+                        ? `t(${studentTest.pairedTTest.df}) = ${studentTest.pairedTTest.t.toFixed(2)}, ${studentTest.pairedTTest.pValue}`
+                        : "Not enough data"}
               </span>
               <span className="text-xs text-[#C7C9F2]">
-                {studentTest?.pairedTTest
+                {studentTest?.pairedTTest && !isTooFew(studentTest.students)
                   ? studentTest.pairedTTest.significantAtP05 ? "Significant at 0.05" : "Not significant at 0.05"
-                  : studentTest === undefined
+                  : studentTest === undefined || (studentTest && isTooFew(studentTest.students))
                     ? ""
                     : "Needs at least 2 students with differing gains"}
               </span>
-              {studentTest?.pairedTTest && (
+              {studentTest?.pairedTTest && !isTooFew(studentTest.students) && (
                 <span className="text-xs text-[#C7C9F2] leading-snug">
                   Means are from {overall.paired_n} matched records; the t-test averages each student's records so each student counts once.
                 </span>
               )}
-              {studentTest?.pairedTTest && studentTest.students < T_TEST_CAUTION_N && (
+              {studentTest?.pairedTTest && !isTooFew(studentTest.students) && studentTest.students < T_TEST_CAUTION_N && (
                 <span className="self-start mt-1"><CautionBadge compact /></span>
               )}
             </div>
@@ -432,7 +455,7 @@ export default function LearningGainSection({ filters }: { filters: AnalyticsFil
               <div className="flex justify-between gap-3 px-4 py-3 rounded-2xl bg-[#F5F6FB]">
                 <span className="text-sm text-[#334155]">
                   Pre-test only (not yet finished)
-                  {attempted > 0 && <span className="text-[#5B6477]"> · {attritionPct.toFixed(1)}% attrition</span>}
+                  {attempted > 0 && !overallHidden && <span className="text-[#5B6477]"> · {attritionPct.toFixed(1)}% attrition</span>}
                 </span>
                 <span className="font-extrabold text-[#1E1B4B]">{overall.incomplete_n}</span>
               </div>
@@ -512,7 +535,7 @@ export default function LearningGainSection({ filters }: { filters: AnalyticsFil
                       name,
                     ]}
                     labelFormatter={(label: string, payload: any[]) =>
-                      `${label} · n = ${payload?.[0]?.payload?.n ?? 0}`
+                      `${label} · ${payload?.[0]?.payload?.n ?? 0} students`
                     }
                   />
                   <Legend
@@ -594,7 +617,7 @@ export default function LearningGainSection({ filters }: { filters: AnalyticsFil
                     cursor={{ fill: "rgba(79, 70, 229, 0.06)" }}
                     formatter={(value: number) => [fmtGain(Number(value)), "Mean Gain"]}
                     labelFormatter={(label: string, payload: any[]) =>
-                      `${label} · n = ${payload?.[0]?.payload?.n ?? 0}`
+                      `${label} · ${payload?.[0]?.payload?.n ?? 0} students`
                     }
                   />
                   <Bar dataKey="gain" name="Mean Gain" radius={[0, 4, 4, 0]} barSize={22}>
@@ -632,7 +655,7 @@ export default function LearningGainSection({ filters }: { filters: AnalyticsFil
               <strong>⟨g⟩</strong> (normalized gain) = gain ÷ (100 − pre-test), the share of the
               possible improvement actually achieved: High ≥ 0.70, Medium 0.30–0.69, Low &lt; 0.30.
               It is blank when the pre-test mean is already 100%.{" "}
-              A group under {MIN_GROUP_SIZE} paired students still shows its real numbers, marked <strong>small group, interpret with caution</strong>.
+              A group of fewer than {MIN_GROUP_SIZE} students shows only its counts: every score, gain and test is replaced by <strong>{TOO_FEW_TEXT}</strong>.
               Incomplete students (pre-test only) are never included in the means.
             </p>
           </div>
@@ -662,7 +685,8 @@ function MetricsTable({
           <tr className="border-b border-slate-100">
             {[
               firstColumn,
-              "Paired n",
+              "Students",
+              "Records",
               "Incomplete",
               "Pre",
               "Post",
@@ -686,32 +710,36 @@ function MetricsTable({
         <tbody>
           {rows.length === 0 ? (
             <tr>
-              <td colSpan={11} className="py-8 text-center text-xs font-bold text-slate-400">
+              <td colSpan={12} className="py-8 text-center text-xs font-bold text-slate-400">
                 {emptyMessage}
               </td>
             </tr>
           ) : (
             rows.map((row) => {
-              const test = pairedTTest(row.paired_n, row.mean_gain, row.sd_diff);
-              const level = normalizedGainLevel(row.norm_gain);
+              const hidden = row.students === null || isTooFew(row.students);
+              const test = hidden ? null : pairedTTest(row.paired_n, row.mean_gain, row.sd_diff);
+              const level = hidden ? null : normalizedGainLevel(row.norm_gain);
 
               return (
                 <tr key={`${row.dimension}-${row.key}`} className="border-b border-slate-50 align-top">
                   <td className="py-3 pr-4">
                     <p className="text-xs font-black text-slate-800 max-w-[240px]">{row.label}</p>
-                    {isSmallGroup(row.paired_n) && (
-                      <p className="m-0 mt-0.5 text-xs font-semibold text-[#92400E] max-w-[240px]">{smallGroupNote(row.paired_n)}</p>
-                    )}
                     <div className="mt-1 flex flex-wrap gap-1">
-                      {row.ceiling_n > 0 && (
+                      {row.ceiling_n > 0 && !hidden && (
                         <span className="px-2 py-[3px] rounded-full bg-[#F1F5F9] text-[#475569] text-xs font-bold">
                           {row.ceiling_n} at 100% pre
                         </span>
                       )}
                     </div>
                   </td>
-                  <td className="py-3 pr-4 text-xs font-black text-slate-900">{row.paired_n}</td>
+                  <td className="py-3 pr-4 text-xs font-black text-slate-900">{row.students === null ? "…" : row.students}</td>
+                  <td className="py-3 pr-4 text-xs font-bold text-slate-600">{row.paired_n}</td>
                   <td className="py-3 pr-4 text-xs font-bold text-slate-500">{row.incomplete_n}</td>
+                  {hidden ? (
+                    <td colSpan={8} className="py-3 text-xs font-bold text-[#92400E]">
+                      {row.students === null ? "Student count not available yet, so the scores are hidden" : TOO_FEW_TEXT}
+                    </td>
+                  ) : (
                   <>
                   <td className="py-3 pr-4 text-xs font-bold text-[#5B6477]">{fmtPct(row.mean_pre)}</td>
                   <td className="py-3 pr-4 text-xs font-bold text-indigo-600">{fmtPct(row.mean_post)}</td>
@@ -745,10 +773,11 @@ function MetricsTable({
                       ) : (
                         <span className="text-[13px] font-bold text-slate-300">n/a</span>
                       )}
-                      {test && row.paired_n < T_TEST_CAUTION_N && <CautionBadge compact />}
+                      {test && (row.students ?? row.paired_n) < T_TEST_CAUTION_N && <CautionBadge compact />}
                     </div>
                   </td>
                   </>
+                  )}
                 </tr>
               );
             })
@@ -766,6 +795,11 @@ function EmptyState({ message }: { message: string }) {
       <p className="text-xs font-bold text-slate-400 max-w-md leading-relaxed">{message}</p>
     </div>
   );
+}
+
+// Shown where a score would be, for a group of fewer than 5 students.
+function TooFewText() {
+  return <span className="text-[15px] font-bold text-[#92400E]">{TOO_FEW_TEXT}</span>;
 }
 
 function CautionBadge({ compact = false }: { compact?: boolean }) {

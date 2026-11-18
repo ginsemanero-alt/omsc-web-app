@@ -17,9 +17,7 @@ export const AGE_BRACKETS: { label: string; min: number; max: number | null }[] 
   max: band.max,
 }));
 
-// Fewer paired students than this and the group is flagged "small group,
-// interpret with caution". The scores are still shown (PHASE 57). Same number as
-// MIN_GROUP_SIZE in analyticsFilters.ts.
+// Fewer students than this: the group shows "Too few to report" instead of scores (analyticsFilters.ts).
 export const SMALL_SAMPLE_N = MIN_GROUP_SIZE;
 
 // Below this, the t-test result carries a caution: the paired t-test

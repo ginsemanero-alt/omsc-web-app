@@ -13,7 +13,10 @@
 //
 // Nothing here writes to the database.
 
-const SMALL_GROUP = 5; // fewer than this many STUDENTS = "small group, interpret with caution"
+// A group of fewer than this many STUDENTS gets no scores: only its student and record counts are sent, flagged
+// tooFewToReport (same rule as the page and the exports). The test is on students, never on records.
+const SMALL_GROUP = 5;
+const isTooFew = (students) => students > 0 && students < SMALL_GROUP;
 const T_CAUTION = 30;
 
 // ---------- statistics
@@ -203,7 +206,7 @@ function studentAttributes(raw, rows, brackets) {
 // remaining student is then counted once, with their pre-test and post-test averaged over their records.
 export function buildStudentLevelTest(raw, params = {}) {
     const rows = buildPairs(raw);
-    const attr = studentAttributes(raw, rows, cleanBrackets(null));
+    const attr = studentAttributes(raw, rows, cleanBrackets(params.p_age_brackets));
     const has = (v) => v !== null && v !== undefined && v !== '';
     const pairs = rows.filter((o) => {
         if (o.post === null || o.viewedBeforePre) return false;
@@ -232,9 +235,31 @@ export function buildStudentLevelTest(raw, params = {}) {
     }
     const stu = [...byStudent.values()].map((a) => ({ pre: mean(a.pre), post: mean(a.post) }));
     const diffs = stu.map((x) => x.post - x.pre);
+    // DISTINCT students behind every group of the card's breakdowns, keyed the way the SQL keys its rows, so the
+    // card can apply the "fewer than 5 students" rule (the SQL itself only counts records).
+    const groupOf = {
+        program: (o) => String(o.program_id),
+        course: (o, a) => a.course,
+        gender: (o, a) => a.gender,
+        age_bracket: (o, a) => a.ageBand,
+        year_level: (o, a) => a.yearRaw,
+        pwd: (o, a) => a.pwd,
+        ip: (o, a) => a.ip,
+    };
+    const groupStudents = {};
+    for (const [dimension, keyOf] of Object.entries(groupOf)) {
+        const sets = new Map();
+        for (const o of pairs) {
+            const key = keyOf(o, attr.get(o.user_id));
+            if (!sets.has(key)) sets.set(key, new Set());
+            sets.get(key).add(o.user_id);
+        }
+        groupStudents[dimension] = Object.fromEntries([...sets].map(([key, set]) => [key, set.size]));
+    }
     return {
         students: stu.length,
         matchedRecords: pairs.length,
+        groupStudents,
         studentLevelMeans: stu.length ? { preTestMeanPercent: round(mean(stu.map((x) => x.pre)), 1), postTestMeanPercent: round(mean(stu.map((x) => x.post)), 1), gainPoints: round(mean(diffs), 1) } : null,
         pairedTTest: pairedTTest(diffs),
     };
@@ -288,10 +313,12 @@ export function buildLearningGainForInsight(raw, ageBracketsInput) {
         preTestOnlyRecords: preOnly.length,
         recordsLeftOutBecauseMaterialOpenedBeforePreTest: excluded.length,
         // The main figures: all matched records, the same numbers as the Learning gain card.
-        mainFigures: { students: stu.length, ...recordStats(pairs) },
+        mainFigures: isTooFew(stu.length)
+            ? { students: stu.length, matchedRecords: pairs.length, tooFewToReport: true }
+            : { students: stu.length, ...recordStats(pairs) },
         // The significance test across STUDENTS (each student counts once). Its means are averages of each
         // student's own records, so they differ slightly from the main figures; they are not the headline numbers.
-        significanceTest: stu.length
+        significanceTest: stu.length && !isTooFew(stu.length)
             ? {
                 basedOn: 'student-level paired t-test: one averaged pre/post pair per student, so n is the number of students',
                 students: stu.length,
@@ -316,14 +343,15 @@ export function buildLearningGainForInsight(raw, ageBracketsInput) {
         const list = pairs.filter((o) => o.program_id === pid);
         const students = studentCount(list);
         const test = programTests[i];
+        const name = (raw.programTitles.get(pid) || `Program ${pid}`).trim();
+        if (isTooFew(students)) return { program: name, students, matchedRecords: list.length, tooFewToReport: true };
         return {
-            program: (raw.programTitles.get(pid) || `Program ${pid}`).trim(),
+            program: name,
             students,
             ...recordStats(list),
             pairedTTest: test
                 ? { students: test.n, t: round(test.t, 2), df: test.df, pValueHolmAdjusted: pText(holm[i]), significantAtP05AfterHolm: holm[i] < 0.05 }
                 : null,
-            smallGroup: students > 0 && students < SMALL_GROUP,
             basedOnStudents: students,
             preTestOnlyStudents: new Set(preOnly.filter((o) => o.program_id === pid).map((o) => o.user_id)).size,
         };
@@ -336,11 +364,11 @@ export function buildLearningGainForInsight(raw, ageBracketsInput) {
             .map((key) => {
                 const list = pairs.filter((o) => attr.get(o.user_id)[dimension] === key);
                 const students = studentCount(list);
+                if (isTooFew(students)) return { group: key, students, matchedRecords: list.length, tooFewToReport: true };
                 return {
                     group: key,
                     students,
                     ...recordStats(list),
-                    smallGroup: students > 0 && students < SMALL_GROUP,
                     basedOnStudents: students,
                 };
             })
@@ -358,7 +386,7 @@ export function buildLearningGainForInsight(raw, ageBracketsInput) {
     // ----- ready-made comparisons, so the AI does not have to work anything out
     // Only groups of at least SMALL_GROUP students take part, and every comparison states its measure.
     const pick = (list, key, dir) => {
-        const ok = list.filter((r) => !r.smallGroup && r[key] !== null && r[key] !== undefined);
+        const ok = list.filter((r) => !r.tooFewToReport && r[key] !== null && r[key] !== undefined);
         if (ok.length < 2) return null;
         const best = [...ok].sort((a, b) => (dir === 'max' ? b[key] - a[key] : a[key] - b[key]))[0];
         return { group: best.group || best.program, basedOnStudents: best.basedOnStudents, [key]: best[key], postTestMeanPercent: best.postTestMeanPercent, gainPoints: best.gainPoints };
@@ -379,13 +407,13 @@ export function buildLearningGainForInsight(raw, ageBracketsInput) {
         byProgram,
         ...dims,
         comparisons: {
-            measureNote: 'Programs and groups are ranked by postTestMeanPercent, and the gain is always given next to it. Groups under 5 students are not ranked.',
+            measureNote: 'Programs and groups are ranked by postTestMeanPercent, and the gain is always given next to it. Groups of fewer than 5 students (tooFewToReport) are not ranked.',
             programs: callouts(byProgram.map((r) => ({ ...r, group: r.program }))),
             yearLevel: callouts(dims.byYearLevel),
             gender: callouts(dims.byGender),
             ageBand: callouts(dims.byAgeBand),
         },
-        smallGroupRule: `A group of fewer than ${SMALL_GROUP} students has smallGroup = true: say "based on N students" and that it should be read with caution. A paired t-test is given only for the overall result (student level) and for each program (Holm-adjusted p-values), not for the other groups.`,
+        tooFewToReportRule: `A group of fewer than ${SMALL_GROUP} students has tooFewToReport = true and only its student and record counts. Write "too few to report" for it and give no score, gain or percentage for it. A paired t-test is given only for the overall result (student level) and for each program of 5 or more students (Holm-adjusted p-values), not for the other groups.`,
         cautionForTTest: `${T_CAUTION} students or fewer: read the t-test with caution.`,
     };
 }

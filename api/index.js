@@ -1910,6 +1910,7 @@ app.post('/api/admin/learning-gain-students', retentionAdminLimiter, async (req,
         const params = {
             p_program_id: num(b.p_program_id), p_course: str(b.p_course), p_year_level: str(b.p_year_level), p_gender: str(b.p_gender),
             p_age_min: num(b.p_age_min), p_age_max: num(b.p_age_max), p_campus: str(b.p_campus), p_pwd: bool(b.p_pwd), p_ip: bool(b.p_ip), p_academic_year: num(b.p_academic_year),
+            p_age_brackets: b.p_age_brackets,
         };
         res.status(200).json(buildStudentLevelTest(await loadLearningGainRaw(supabase), params));
     } catch (error) {
