@@ -250,6 +250,10 @@ if (!OPENROUTER_API_KEY) {
 // data could hash differently and defeat the cache for no reason.
 // An administrator is only treated as one while the account is active and not archived
 // (matches is_admin() in the database, PHASE 44).
+// Inviting, deactivating and reactivating administrators is reserved for the one
+// account marked users.is_main_admin (set only in the Supabase SQL editor, PHASE 58).
+const MAIN_ADMIN_ONLY_MESSAGE = 'Only the main administrator can add, deactivate or reactivate administrators.';
+
 function isActiveAdmin(record) {
     return !!record && record.role === 'admin' && record.status === 'active' && !record.archived_at;
 }
@@ -708,7 +712,7 @@ async function requireActiveAdmin(req, res, forbiddenMessage) {
     }
     const { data: record } = await supabase
         .from('users')
-        .select('id, name, email, role, status, archived_at')
+        .select('id, name, email, role, status, archived_at, is_main_admin')
         .eq('email', authUser.email.toLowerCase())
         .maybeSingle();
     if (!isActiveAdmin(record)) {
@@ -754,6 +758,11 @@ app.post('/api/admin/invite-admin', createStaffLimiter, async (req, res) => {
     try {
         const caller = await requireActiveAdmin(req, res, 'Only active administrators can add administrators.');
         if (!caller) return;
+        // Only the main administrator invites. An invited administrator has
+        // is_main_admin = false, so they cannot invite anyone in turn.
+        if (caller.record.is_main_admin !== true) {
+            return res.status(403).json({ message: MAIN_ADMIN_ONLY_MESSAGE });
+        }
 
         const { name, email, campus } = req.body || {};
         const cleanName = typeof name === 'string' ? name.trim() : '';
@@ -850,6 +859,11 @@ app.post('/api/admin/set-admin-status', deleteUserLimiter, async (req, res) => {
     try {
         const caller = await requireActiveAdmin(req, res, 'Only active administrators can change administrator accounts.');
         if (!caller) return;
+        // Same rule as inviting: otherwise an invited administrator could
+        // deactivate the others (or reactivate someone the main admin removed).
+        if (caller.record.is_main_admin !== true) {
+            return res.status(403).json({ message: MAIN_ADMIN_ONLY_MESSAGE });
+        }
 
         const { userId, active } = req.body || {};
         if (!userId || typeof active !== 'boolean') {
@@ -858,10 +872,13 @@ app.post('/api/admin/set-admin-status', deleteUserLimiter, async (req, res) => {
 
         const { data: target } = await supabase
             .from('users')
-            .select('id, name, email, role, status, archived_at')
+            .select('id, name, email, role, status, archived_at, is_main_admin')
             .eq('id', userId)
             .maybeSingle();
         if (!target) return res.status(404).json({ message: 'User not found' });
+        if (target.is_main_admin === true) {
+            return res.status(400).json({ message: "The main administrator can't be deactivated here." });
+        }
         if (target.role !== 'admin') {
             return res.status(400).json({ message: 'Only administrator accounts can be deactivated or reactivated here.' });
         }

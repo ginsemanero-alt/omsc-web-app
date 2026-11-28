@@ -58,6 +58,13 @@ export default function UserManagement() {
   const [confirmStatus, setConfirmStatus] = useState<'deactivate' | 'reactivate' | null>(null);
   const [changingStatus, setChangingStatus] = useState(false);
 
+  // Only the main administrator (users.is_main_admin, set in the SQL editor)
+  // can invite, deactivate or reactivate administrators. The server and the
+  // database enforce this too; hiding the buttons just avoids a dead end.
+  const isMainAdmin = users.some(
+    (u) => String(u.id) === String(currentDbUserId) && u.is_main_admin === true
+  );
+
   const fetchUsers = async () => {
     setLoading(true);
     try {
@@ -480,6 +487,7 @@ export default function UserManagement() {
             <Download className="w-4 h-4 mr-2" />
             Export PDF
           </Button>
+{isMainAdmin && (
           <Button
             onClick={() => setShowAddStaff(true)}
             className="h-12 rounded-2xl px-6 bg-slate-900 hover:bg-indigo-600 text-white font-black uppercase text-[10px] tracking-widest"
@@ -487,6 +495,7 @@ export default function UserManagement() {
             <UserPlus className="w-4 h-4 mr-2" />
             Add administrator
           </Button>
+          )}
         </div>
       </div>
 
@@ -675,6 +684,11 @@ export default function UserManagement() {
                             {user.role === 'admin' ? <Shield className="w-4 h-4" /> : <Users className="w-4 h-4" />}
                           </div>
                           <span className="font-black text-slate-800 text-xs uppercase whitespace-nowrap">{user.name}</span>
+                          {user.is_main_admin && (
+                            <span className="text-[8px] font-black uppercase tracking-wider text-rose-700 bg-rose-100 px-1.5 py-0.5 rounded-md whitespace-nowrap">
+                              Main admin
+                            </span>
+                          )}
                           {user.is_test_account && (
                             <span className="text-[8px] font-black uppercase tracking-wider text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded-md whitespace-nowrap">
                               Test
@@ -794,7 +808,7 @@ export default function UserManagement() {
                       <span className="text-sm font-bold text-slate-700">
                         {targetUser.status === 'active' ? 'Active' : 'Inactive'}
                       </span>
-                      {!confirmStatus && String(targetUser.id) !== String(currentDbUserId) && (
+                      {!confirmStatus && isMainAdmin && !targetUser.is_main_admin && String(targetUser.id) !== String(currentDbUserId) && (
                         <Button
                           type="button"
                           variant="outline"
@@ -805,8 +819,12 @@ export default function UserManagement() {
                         </Button>
                       )}
                     </div>
-                    {String(targetUser.id) === String(currentDbUserId) && (
+                    {String(targetUser.id) === String(currentDbUserId) ? (
                       <p className="text-xs text-slate-500 font-medium ml-1">You can't deactivate your own account.</p>
+                    ) : targetUser.is_main_admin ? (
+                      <p className="text-xs text-slate-500 font-medium ml-1">The main administrator can't be deactivated.</p>
+                    ) : !isMainAdmin && (
+                      <p className="text-xs text-slate-500 font-medium ml-1">Only the main administrator can deactivate or reactivate administrators.</p>
                     )}
                     {confirmStatus && (
                       <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 space-y-3" role="alert">

@@ -5854,3 +5854,113 @@ GRANT EXECUTE ON FUNCTION learning_gain_summary(integer, text, text, text, text,
 COMMIT;
 NOTIFY pgrst, 'reload schema';
 -- Rollback: re-run the PHASE 41 definition above (v_min_group CONSTANT integer := 5).
+
+-- =====================================================================
+-- PHASE 58 — Main administrator (only the main admin can add administrators)
+-- =====================================================================
+-- 1. users.is_main_admin marks the ONE main administrator (a unique index
+--    allows at most one, and only on an admin row). It is never set by the app:
+--    users_guard already stops every browser session from changing it, and the
+--    server never writes it. It is set (or moved) only here, in the SQL editor.
+-- 2. /api/admin/invite-admin and /api/admin/set-admin-status refuse anyone who is
+--    not the main admin. An invited administrator is created with
+--    is_main_admin = false, so they can manage programs, materials, assessments,
+--    students and reports, but cannot invite, deactivate or reactivate admins.
+-- 3. users_protect_admins (second layer, in the database):
+--    a. the main admin row cannot be deactivated, archived, demoted or deleted
+--       by the browser or the server; only the SQL editor can.
+--    b. from the browser, only the main admin may change the status or
+--       archived_at of an administrator row, or delete one.
+-- Nothing in existing data is changed until STEP 2.
+-- =====================================================================
+
+-- STEP 1 ------------------------------------------------------------------
+BEGIN;
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS is_main_admin boolean NOT NULL DEFAULT false;
+
+CREATE UNIQUE INDEX IF NOT EXISTS users_one_main_admin
+  ON users ((is_main_admin)) WHERE is_main_admin;
+
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_main_admin_is_admin;
+ALTER TABLE users ADD CONSTRAINT users_main_admin_is_admin
+  CHECK (NOT is_main_admin OR role = 'admin');
+
+CREATE OR REPLACE FUNCTION is_main_admin() RETURNS boolean
+LANGUAGE sql SECURITY DEFINER STABLE SET search_path = public AS $$
+  SELECT EXISTS (
+    SELECT 1
+      FROM users
+     WHERE email = (auth.jwt() ->> 'email')
+       AND role = 'admin'
+       AND status = 'active'
+       AND archived_at IS NULL
+       AND is_main_admin
+  );
+$$;
+
+-- SECURITY INVOKER on purpose (like users_guard): current_user tells a browser
+-- session ('authenticated' / 'anon') and the server ('service_role') apart from
+-- the SQL editor.
+CREATE OR REPLACE FUNCTION users_protect_admins() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  -- a. the main administrator
+  IF OLD.is_main_admin
+     AND current_user IN ('authenticated', 'anon', 'service_role')
+     AND ( TG_OP = 'DELETE'
+           OR NEW.role IS DISTINCT FROM 'admin'
+           OR NEW.status IS DISTINCT FROM 'active'
+           OR NEW.archived_at IS NOT NULL )
+  THEN
+    RAISE EXCEPTION 'The main administrator can only be changed in the Supabase SQL editor.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  -- b. other administrators, from the browser
+  IF OLD.role = 'admin'
+     AND current_user IN ('authenticated', 'anon')
+     AND NOT is_main_admin()
+     AND ( TG_OP = 'DELETE'
+           OR NEW.status IS DISTINCT FROM OLD.status
+           OR NEW.archived_at IS DISTINCT FROM OLD.archived_at )
+  THEN
+    RAISE EXCEPTION 'Only the main administrator can change administrator accounts.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS users_protect_admins ON users;
+CREATE TRIGGER users_protect_admins
+  BEFORE UPDATE OR DELETE ON users
+  FOR EACH ROW EXECUTE FUNCTION users_protect_admins();
+
+COMMIT;
+NOTIFY pgrst, 'reload schema';
+
+-- STEP 2: choose the main administrator (replace the email with the
+-- Guidance Coordinator's admin email, or yours while in development).
+-- UPDATE users SET is_main_admin = true
+--  WHERE email = 'main-admin-email@example.com' AND role = 'admin';
+
+-- CHECK (expect exactly 1 row):
+-- SELECT id, name, email FROM users WHERE is_main_admin;
+
+-- TO HAND OVER to another admin later (e.g. at turnover to the Center), in one go:
+-- BEGIN;
+-- UPDATE users SET is_main_admin = false WHERE is_main_admin;
+-- UPDATE users SET is_main_admin = true WHERE email = 'new-main-admin@example.com' AND role = 'admin';
+-- COMMIT;
+
+-- Rollback of PHASE 58 (run only to undo it):
+-- DROP TRIGGER IF EXISTS users_protect_admins ON users;
+-- DROP FUNCTION IF EXISTS users_protect_admins();
+-- DROP FUNCTION IF EXISTS is_main_admin();
+-- ALTER TABLE users DROP CONSTRAINT IF EXISTS users_main_admin_is_admin;
+-- DROP INDEX IF EXISTS users_one_main_admin;
+-- ALTER TABLE users DROP COLUMN IF EXISTS is_main_admin;
